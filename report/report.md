@@ -464,7 +464,7 @@ riscv64-unknown-elf-nm -u obj/kern/trap/trap.o | grep -E 'clock_set_next_event|s
 
 **测试截图：**
 
-![模块一源文件编译与时钟接口检查](<image/屏幕截图 2026-12-14 181511.png>)
+![模块一源文件编译与时钟接口检查](image/01_module1_compile_timer_interfaces.png)
 
 **结果分析：**截图中的两条 `+ cc` 输出表明 `proc.c` 和 `trap.c` 编译成功。`trap.o` 引用了 `clock_set_next_event` 和 `sched_class_proc_tick`，分别用于设置下一次时钟事件和分发调度节拍。`U` 表示外部符号引用，链接时由其他目标文件提供定义。
 
@@ -481,7 +481,7 @@ riscv64-unknown-elf-nm -g obj/kern/schedule/default_sched.o
 
 **测试截图：**
 
-![RR 模块编译与调度类符号检查](<image/屏幕截图 2026-12-14 180501.png>)
+![RR 模块编译与调度类符号检查](image/02_rr_compile_symbols.png)
 
 **结果分析：**输出中的 `+ cc kern/schedule/default_sched.c` 表明 RR 源文件编译成功；`D default_sched_class` 表明目标文件已定义并导出调度类变量。`U __panic` 是断言使用的外部函数引用，由内核链接时提供。
 
@@ -498,7 +498,7 @@ riscv64-unknown-elf-nm -g obj/kern/schedule/sjf_sched.o
 
 **测试截图：**
 
-![SJF 模块编译与调度类符号检查](<image/屏幕截图 2026-12-14 180619.png>)
+![SJF 模块编译与调度类符号检查](image/03_sjf_compile_symbols.png)
 
 **结果分析：**输出中的 `+ cc kern/schedule/sjf_sched.c` 表明 SJF 源文件编译成功；`D sjf_sched_class` 表明调度类变量已导出，可由调度框架引用。符号地址为0是可重定位目标文件的正常现象。
 
@@ -515,7 +515,7 @@ riscv64-unknown-elf-nm -g obj/kern/schedule/fifo_sched.o
 
 **测试截图：**
 
-![FIFO 模块编译与调度类符号检查](<image/屏幕截图 2026-12-14 181601.png>)
+![FIFO 模块编译与调度类符号检查](image/04_fifo_compile_symbols.png)
 
 **结果分析：**截图显示 `fifo_sched.c` 编译成功，`D fifo_sched_class` 表明调度类变量已定义并导出；`U __panic` 是断言使用的外部函数引用。
 
