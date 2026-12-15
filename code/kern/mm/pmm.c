@@ -389,9 +389,37 @@ void exit_range(pde_t *pgdir, uintptr_t start, uintptr_t end)
     } while (d1start != 0 && d1start < end);
 }
 
-//lab4 请补充你在lab4中的代码
+int copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool share)
+{
+    assert(start % PGSIZE == 0 && end % PGSIZE == 0);
+    assert(USER_ACCESS(start, end));
+    (void)share;
 
-//lab5 请补充你在lab5中的代码
+    for (uintptr_t la = start; la < end; la += PGSIZE)
+    {
+        pte_t *ptep = get_pte(from, la, 0);
+        if (ptep == NULL || !(*ptep & PTE_V))
+        {
+            continue;
+        }
+
+        struct Page *page = pte2page(*ptep);
+        struct Page *npage = alloc_page();
+        if (npage == NULL)
+        {
+            return -E_NO_MEM;
+        }
+        memcpy(page2kva(npage), page2kva(page), PGSIZE);
+
+        uint32_t perm = *ptep & (PTE_U | PTE_R | PTE_W | PTE_X | PTE_A | PTE_D);
+        int ret = page_insert(to, npage, la, perm);
+        if (ret != 0)
+        {
+            return ret;
+        }
+    }
+    return 0;
+}
 
 
 
@@ -618,4 +646,9 @@ static int get_pgtable_items(size_t left, size_t right, size_t start,
         return perm;
     }
     return 0;
+}
+
+void print_pgdir(void)
+{
+    cprintf("current page-directory root: 0x%lx\n", (unsigned long)read_csr(satp));
 }

@@ -16,6 +16,7 @@ trap cleanup EXIT
     -Ikern/schedule -Ikern/sync -Ikern/driver \
     tools/test_sched.c kern/process/tools/test_lab6.c \
     kern/schedule/default_sched.c kern/schedule/fifo_sched.c \
-    kern/schedule/sjf_sched.c -Wl,--gc-sections \
+    kern/schedule/sjf_sched.c kern/schedule/default_sched_stride.c \
+    -Wl,--gc-sections \
     -o "$sched_test_dir/test_sched"
 "$sched_test_dir/test_sched" "$@"

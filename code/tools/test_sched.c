@@ -12,6 +12,7 @@ extern int vprintf(const char *fmt, __builtin_va_list args);
 extern void exit(int code) __attribute__((noreturn));
 extern void test_lab6_rr_scheduler(void);
 extern void test_lab6_fifo_scheduler(void);
+extern void test_lab6_stride_scheduler(void);
 
 int cprintf(const char *fmt, ...)
 {
@@ -38,9 +39,12 @@ init_proc(struct proc_struct *proc, int pid, uint32_t burst)
 {
     memset(proc, 0, sizeof(*proc));
     list_init(&proc->run_link);
+    skew_heap_init(&proc->lab6_run_pool);
     proc->state = PROC_RUNNABLE;
     proc->pid = pid;
     proc->sjf_burst = burst;
+    proc->lab6_priority = 1;
+    proc->lab6_stride = 0;
 }
 
 static void
@@ -212,12 +216,18 @@ int main(int argc, char **argv)
         test_lab6_fifo_scheduler();
         return 0;
     }
+    if (argc == 2 && strcmp(argv[1], "--stride") == 0)
+    {
+        test_lab6_stride_scheduler();
+        return 0;
+    }
     if (argc != 1)
     {
-        printf("Usage: sh tools/test_sched.sh [--fifo]\n");
+        printf("Usage: sh tools/test_sched.sh [--fifo|--stride]\n");
         return 1;
     }
     test_lab6_rr_scheduler();
+    test_lab6_stride_scheduler();
     test_sjf();
     const int arrivals[] = {0, 0, 0};
     const int bursts[] = {8, 4, 1};
@@ -225,21 +235,25 @@ int main(int argc, char **argv)
     struct metrics fifo = simulate("same-arrival", &fifo_sched_class, arrivals, bursts);
     struct metrics rr = simulate("same-arrival", &default_sched_class, arrivals, bursts);
     struct metrics sjf = simulate("same-arrival", &sjf_sched_class, arrivals, bursts);
+    struct metrics stride = simulate("same-arrival", &stride_sched_class, arrivals, bursts);
     assert(fifo.waiting == 20 && fifo.turnaround == 33 && fifo.response == 20);
     assert(rr.waiting == 19 && rr.turnaround == 32 && rr.response == 14);
     assert(sjf.waiting == 6 && sjf.turnaround == 19 && sjf.response == 6);
     assert(fifo.dispatches == 3 && rr.dispatches == 4 && sjf.dispatches == 3);
+    assert(sjf.waiting <= stride.waiting && stride.dispatches >= 3);
 
     const int staggered[] = {0, 1, 2};
     fifo = simulate("late-short", &fifo_sched_class, staggered, bursts);
     rr = simulate("late-short", &default_sched_class, staggered, bursts);
     sjf = simulate("late-short", &sjf_sched_class, staggered, bursts);
+    stride = simulate("late-short", &stride_sched_class, staggered, bursts);
     assert(fifo.waiting == 17 && rr.waiting == 16 && sjf.waiting == 14);
     assert(sjf.response == 14 && sjf.dispatches == 3);
+    assert(stride.dispatches >= 3);
 
     const int equal_bursts[] = {3, 3, 3};
-    struct sched_class *classes[] = {&fifo_sched_class, &default_sched_class, &sjf_sched_class};
-    for (int i = 0; i < 3; i++)
+    struct sched_class *classes[] = {&fifo_sched_class, &default_sched_class, &sjf_sched_class, &stride_sched_class};
+    for (int i = 0; i < 4; i++)
     {
         struct metrics equal = simulate("equal-bursts", classes[i], arrivals, equal_bursts);
         assert(equal.waiting == 9 && equal.turnaround == 18 && equal.response == 9);

@@ -52,10 +52,14 @@ void sched_init(void)
 {
     list_init(&timer_list);
 
-#ifdef SCHED_SJF
+#if defined(SCHED_SJF)
     sched_class = &sjf_sched_class;
-#else
+#elif defined(SCHED_FIFO)
+    sched_class = &fifo_sched_class;
+#elif defined(SCHED_RR)
     sched_class = &default_sched_class;
+#else
+    sched_class = &stride_sched_class;
 #endif
 
     rq = &__rq;
@@ -88,4 +92,32 @@ void wakeup_proc(struct proc_struct *proc)
     local_intr_restore(intr_flag);
 }
 
-//lab4 请补充你在lab4中的代码
+void
+schedule(void)
+{
+    bool intr_flag;
+    struct proc_struct *next;
+    local_intr_save(intr_flag);
+    {
+        current->need_resched = 0;
+        if (current->state == PROC_RUNNABLE)
+        {
+            sched_class_enqueue(current);
+        }
+        next = sched_class_pick_next();
+        if (next != NULL)
+        {
+            sched_class_dequeue(next);
+        }
+        if (next == NULL)
+        {
+            next = idleproc;
+        }
+        next->runs++;
+        if (next != current)
+        {
+            proc_run(next);
+        }
+    }
+    local_intr_restore(intr_flag);
+}

@@ -3,18 +3,16 @@
     .altmacro
     .align 2
     .macro SAVE_ALL
-    LOCAL _restore_kernel_sp
-    LOCAL _save_context
 
     # If coming from userspace, preserve the user stack pointer and load
     # the kernel stack pointer. If we came from the kernel, sscratch
     # will contain 0, and we should continue on the current stack.
     csrrw sp, sscratch, sp
-    bnez sp, _save_context
+    bnez sp, 4f
 
-_restore_kernel_sp:
+5:
     csrr sp, sscratch
-_save_context:
+4:
     addi sp, sp, -36 * REGBYTES
     # save x registers
     STORE x0, 0*REGBYTES(sp)
@@ -58,6 +56,10 @@ _save_context:
     csrr s3, 0x143
     csrr s4, scause
 
+    # slot 2 stores original stack pointer in both modes
+    bnez s0, 1f
+    addi s0, sp, 36*REGBYTES
+1:
     STORE s0, 2*REGBYTES(sp)
     STORE s1, 32*REGBYTES(sp)
     STORE s2, 33*REGBYTES(sp)
@@ -67,15 +69,59 @@ _save_context:
 
     .macro RESTORE_ALL
 
-    #lab5:填写你在lab5中实现的代码
+
+    LOAD t0, 32*REGBYTES(sp)
+    LOAD t1, 33*REGBYTES(sp)
+    csrw sstatus, t0
+    csrw sepc, t1
+    # When returning to user mode, sscratch must contain the kernel stack.
+    andi t1, t0, 0x100
+    bnez t1, 2f
+    addi t1, sp, 36*REGBYTES
+    csrw sscratch, t1
+    j 3f
+2:
+    csrw sscratch, zero
+3:
+    LOAD x1, 1*REGBYTES(sp)
+    LOAD x3, 3*REGBYTES(sp)
+    LOAD x4, 4*REGBYTES(sp)
+    LOAD x5, 5*REGBYTES(sp)
+    LOAD x6, 6*REGBYTES(sp)
+    LOAD x7, 7*REGBYTES(sp)
+    LOAD x8, 8*REGBYTES(sp)
+    LOAD x9, 9*REGBYTES(sp)
+    LOAD x10, 10*REGBYTES(sp)
+    LOAD x11, 11*REGBYTES(sp)
+    LOAD x12, 12*REGBYTES(sp)
+    LOAD x13, 13*REGBYTES(sp)
+    LOAD x14, 14*REGBYTES(sp)
+    LOAD x15, 15*REGBYTES(sp)
+    LOAD x16, 16*REGBYTES(sp)
+    LOAD x17, 17*REGBYTES(sp)
+    LOAD x18, 18*REGBYTES(sp)
+    LOAD x19, 19*REGBYTES(sp)
+    LOAD x20, 20*REGBYTES(sp)
+    LOAD x21, 21*REGBYTES(sp)
+    LOAD x22, 22*REGBYTES(sp)
+    LOAD x23, 23*REGBYTES(sp)
+    LOAD x24, 24*REGBYTES(sp)
+    LOAD x25, 25*REGBYTES(sp)
+    LOAD x26, 26*REGBYTES(sp)
+    LOAD x27, 27*REGBYTES(sp)
+    LOAD x28, 28*REGBYTES(sp)
+    LOAD x29, 29*REGBYTES(sp)
+    LOAD x30, 30*REGBYTES(sp)
+    LOAD x31, 31*REGBYTES(sp)
+    LOAD x2, 2*REGBYTES(sp)
     .endm
 
     .globl __alltraps
 __alltraps:
     SAVE_ALL
 
-    #lab3:填写你在lab3中完成的代码
-    # sp should be the same as before "jal trap"
+    mv a0, sp
+    call trap
 
     .globl __trapret
 __trapret:

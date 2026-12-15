@@ -19,9 +19,9 @@
 
 ## 一、实验目的
 
-Lab6 在前序实验的进程管理、时钟中断和上下文切换基础上引入调度类框架，将进程入队、出队、选择和节拍处理统一为五个接口。本报告记录模块一、模块二 RR，以及 FIFO、SJF 扩展的实现与测试。
+Lab6 在前序实验的进程管理、时钟中断和上下文切换基础上引入调度类框架，将进程入队、出队、选择和节拍处理统一为五个接口。本报告记录模块一、模块二 RR、模块三 Stride，以及 FIFO、SJF 扩展和调度算法对比。
 
-重点理解运行队列、进程状态和时间片之间的关系，利用 RR 的队尾入队、队首选择和时间片轮转机制实现公平调度，并区分模块测试与完整内核运行验证。
+重点理解运行队列、进程状态和时间片之间的关系。RR 用队尾入队和有限时间片轮转；Stride 用斜堆按累计步长分配 CPU，使占用时间与优先级成正比；FIFO 与 SJF 作为 Challenge 1 的对照算法。
 
 ## 二、实验环境
 
@@ -47,7 +47,8 @@ Lab6 在前序实验的进程管理、时钟中断和上下文切换基础上引
 2. **进程准备与唤醒：**`alloc_proc → 初始化调度字段`；`wakeup_proc → sched_class_enqueue → RR_enqueue`。
 3. **时间片处理：**`trap → interrupt_handler → sched_class_proc_tick → RR_proc_tick`。
 4. **进程选择与移除：**调度框架通过 `RR_pick_next` 选择队首，再通过 `RR_dequeue` 移出队列；时间片耗尽的可运行进程重新加入队尾。
-5. **扩展算法：**FIFO 按入队顺序选择，SJF 按预计 CPU 运行时间选择；两者均采用非抢占式策略。
+5. **Stride：**`sched_init` 默认选择 `stride_sched_class`。就绪进程放在斜堆中，每次选出当前 stride 最小的进程，并把它的 stride 加上 `BIG_STRIDE / priority`。
+6. **扩展算法：**FIFO 按入队顺序选择，SJF 按预计 CPU 运行时间选择；两者均采用非抢占式策略。可用 `SCHED_RR`、`SCHED_FIFO`、`SCHED_SJF` 切换。
 
 ## 四、实验内容与实现
 
@@ -119,7 +120,68 @@ default:
 
 `alloc_proc` 只负责准备进程的数据，不负责将进程调度起来。入队、出队和实际上下文切换由公共进程管理和调度框架完成。`interrupt_handler` 调用的是统一接口，具体是否扣减时间片由 RR、Stride 或其他调度类决定。
 
-模块一沿用前序实验的进程管理和中断入口，通过统一调度接口连接 RR、FIFO 和 SJF 等策略。
+模块一沿用前序实验的进程管理和中断入口，通过统一调度接口连接 RR、Stride、FIFO 和 SJF 等策略。
+
+#### 4.1.5 任务三：理解调度器框架（指导书理解题）
+
+**题目 1：调度类结构体分析。** 解释 `struct sched_class` 中每个函数指针的作用和调用时机，并分析为什么需要使用函数指针组织这些调度接口，而不是直接实现固定的调度函数。
+
+| 函数指针 | 作用 | 调用时机 |
+|---|---|---|
+| `init` | 初始化运行队列 | `sched_init` 一次 |
+| `enqueue` | 把可运行进程放入就绪结构 | `wakeup_proc`、`schedule` 把仍可运行的 current 重新入队 |
+| `dequeue` | 把选中的进程从就绪结构取出 | `schedule` 在 `pick_next` 之后 |
+| `pick_next` | 按策略选出下一个进程 | `schedule` |
+| `proc_tick` | 处理一个时钟节拍 | 时钟中断里的 `sched_class_proc_tick` |
+
+使用函数指针是为了把“何时调度”和“选谁运行”分开。框架只保存一个 `sched_class *`，RR、Stride、FIFO、SJF 各自提供同一套五个函数。若把算法写死在 `schedule` 里，每加一种算法都要改公共路径。
+
+**题目 2：运行队列结构体分析。** 比较 lab5 和 lab6 中 `struct run_queue` 的差异，说明为什么 lab6 需要同时支持链表和斜堆。
+
+Lab5 的调度还没有独立的 `run_queue` 策略对象，可运行进程主要挂在进程总表上，由 `schedule` 顺序扫描。Lab6 的 `run_queue` 增加了 `run_list`、`proc_num`、`max_time_slice` 和 `lab6_run_pool`。链表供 FIFO、RR、SJF 按入队或突发长度组织；斜堆供 Stride 按 stride 取最小元。同一套 `struct run_queue` 让 `sched_init` 不必为每种算法准备不同类型的队列对象。
+
+**题目 3：调度器框架函数分析。** 分析 `sched_init`、`wakeup_proc` 和 `schedule` 在 lab6 中的变化，说明如何与具体算法解耦。
+
+- `sched_init`：选出当前 `sched_class`，设置 `max_time_slice`，调用 `init`。
+- `wakeup_proc`：Lab5 只把状态改为 `PROC_RUNNABLE`；Lab6 还会 `enqueue`，否则新调度器的就绪结构里没有该进程。
+- `schedule`：清 `need_resched`，可运行则 `enqueue`，再 `pick_next`、`dequeue`，空则 `idleproc`，需要时 `proc_run`。它不出现 `run_list` 或斜堆操作。
+
+**题目 4：调度类初始化流程。** 从内核启动到调度器初始化完成：
+
+```text
+kern_init → sched_init → 选择 stride_sched_class（或宏指定的类）
+         → rq = &__rq → sched_class->init(rq)
+         → 打印 sched class: ...
+         → proc_init 创建 idleproc/initproc
+         → clock_init → cpu_idle → schedule
+```
+
+`default_sched_class` 在 `default_sched.c` 中定义，名字为 `RR_scheduler`。未定义 `SCHED_RR` 时默认关联的是 `stride_sched_class`；定义该宏后 `sched_init` 把指针改回 `default_sched_class`。
+
+**题目 5：进程调度流程。** `need_resched` 表示当前进程应当让出 CPU。时钟中断中 `proc_tick` 可能把它置 1；`trap` 返回前若该标志为 1 则调用 `schedule`。
+
+```mermaid
+flowchart TD
+    A[时钟中断 IRQ_S_TIMER] --> B[clock_set_next_event]
+    B --> C[sched_class_proc_tick]
+    C --> D{time_slice 是否耗尽}
+    D -->|否| E[返回当前进程]
+    D -->|是| F[need_resched = 1]
+    F --> G[trap 返回路径发现 need_resched]
+    G --> H[schedule]
+    H --> I{current 仍 RUNNABLE?}
+    I -->|是| J[enqueue]
+    I -->|否| K[不入队]
+    J --> L[pick_next]
+    K --> L
+    L --> M{选中进程?}
+    M -->|是| N[dequeue]
+    M -->|否| O[idleproc]
+    N --> P[proc_run 若 next != current]
+    O --> P
+```
+
+**题目 6：调度算法切换机制。** 新增算法时需要：实现五个接口并导出 `struct sched_class`；在 `default_sched.h` 声明；在 `sched_init` 增加选择（当前用 `SCHED_RR` / `SCHED_FIFO` / `SCHED_SJF` 宏，默认 Stride）。不必改 `wakeup_proc`、`schedule` 和时钟中断。这就是函数指针带来的可替换性。
 
 ### 4.2 功能模块二：Round Robin（RR）时间片轮转调度
 
@@ -219,7 +281,7 @@ struct sched_class default_sched_class = {
 
 #### 4.2.5 提示词与算法分析
 
-实现提示词：
+**完整 prompt** 见 `report/prompt.md` 任务 2。实现时使用的要点是：
 
 ```text
 阅读 sched.h、proc.h、sched.c 和现有链表接口，仅在 default_sched.c 的
@@ -230,9 +292,15 @@ run_link、rq、proc_num；空队列返回 NULL；节拍耗尽时设置 need_res
 使用断言检查重复入队和队列归属，保留队友代码与 Stride，通过编译和测试验证。
 ```
 
-Lab5 的 `wakeup_proc` 只更新进程状态，由旧调度器遍历进程总表寻找可运行进程；Lab6 还会调用当前调度类的 `enqueue` 将进程加入运行队列。若只更新状态而不入队，新的调度器将找不到该进程。
+**Lab5 与 Lab6 均存在但实现不同的函数：`wakeup_proc`。** Lab5 只把状态改为 `PROC_RUNNABLE`，由 `schedule` 扫描进程总表。Lab6 在改状态后还要 `enqueue`。若不改，进程是可运行的，但 RR 的 `run_list` 里没有它，会一直选不到。`schedule` 本身也从“扫链表”改成了调用调度类接口。
 
-RR 实现简单、进程轮流获得 CPU，适合交互式和分时系统。时间片过小会增加切换开销，过大则接近 FIFO、短进程响应变慢。支持优先级时，可在提示词中增加多级就绪队列、配额和防饥饿规则；支持多核还需增加每 CPU 队列、锁、迁移和负载均衡，当前单核实现没有这些机制。
+**接口与边界：** `RR_enqueue` 用 `list_add_before` 插入队尾；已有剩余时间片且不超过 `max_time_slice` 时保留，否则补满。`RR_dequeue` 用 `list_del_init`，允许再次入队。空队列时 `RR_pick_next` 返回 `NULL`。重复入队、`rq` 不匹配、`proc_num` 下溢用断言拦住。`idleproc` 不进入运行队列，由 `sched_class_enqueue` 过滤。时间片减到 0 时只置 `need_resched`，不在 `proc_tick` 里切换。
+
+**`make grade` 与 QEMU：** 评分脚本会注入 `[Test RR Scheduler] PASS`，并运行 `priority`。用 `DEFS+=-DSCHED_RR` 编译后，QEMU 中多个可运行用户进程会按时间片交替；时间片为 5 个时钟节拍。相关编译符号、`priority` 运行和 `make grade` 截图见第五章。
+
+**优缺点与时间片：** RR 实现简单、响应较好，适合分时。时间片过小，时钟中断和上下文切换变密，有效计算下降；过大则接近 FIFO，短进程等待变长。
+
+**拓展：带优先级的 RR 与多核。** 若要生成带优先级的 RR，提示词应要求：多个就绪队列或按优先级排序的插入；高优先级先选；用满时间片可降级；等待过久要提升，防止饥饿。当前实现不支持多核：只有一个全局 `rq` 和一份 `current`。多核提示词还需要每 CPU 运行队列、队列锁、进程迁移和负载均衡，以及 `need_resched` 的核间中断。
 
 ### 4.3 扩展练习 Challenge 1：FIFO 先进先出调度算法
 
@@ -449,6 +517,115 @@ make DEFS+=-DSCHED_SJF
 
 链表有序插入为 O(n)，队首选择和出队为 O(1)。进程在队列中时不修改 `sjf_burst`；需要调整估计值时，先出队再重新入队。SJF 适合运行时间可预测的批处理任务，能降低短作业等待时间；持续到达的短作业可能使长作业饥饿，实际效果也依赖运行时间估计的准确性。
 
+### 4.5 功能模块三：Stride Scheduling
+
+**负责人：2410935 胡家华**
+
+**题目：**在 `kern/schedule/default_sched_stride.c` 实现完整的 Stride 调度模块，定义 `stride_sched_class`，并在 `sched_init()` 中切换为当前调度类。结合 `priority.c` 观察不同优先级进程获得的 CPU 时间是否大致符合优先级比例。
+
+#### 4.5.1 机制
+
+每个可运行进程维护无符号累计值 `lab6_stride`。优先级 `lab6_priority` 越大，每次被选中后增加的步长 `BIG_STRIDE / priority` 越小，因此同样时间内会被选中更多次。斜堆 `rq->lab6_run_pool` 按 stride 组织就绪进程，堆顶始终是当前 stride 最小的进程。
+
+比较两个 stride 时使用
+
+```c
+(int32_t)(p->lab6_stride - q->lab6_stride)
+```
+
+这样在无符号 32 位加法溢出后，只要两次 stride 的差值小于 `2^31`，顺序仍然正确。`BIG_STRIDE` 取 `0x7FFFFFFF`，保证单次步长落在该范围内。
+
+优先级为 0 时按 1 处理，避免除零；若 `BIG_STRIDE / priority` 结果为 0，步长改为 1，避免 stride 停滞。
+
+#### 4.5.2 接口
+
+| 函数 | 职责 |
+|---|---|
+| `proc_stride_comp_f` | 斜堆比较函数：stride 较小的进程优先 |
+| `stride_init` | 清空斜堆、进程计数，记录最大时间片 |
+| `stride_enqueue` | 插入斜堆，补齐时间片，绑定 `rq` |
+| `stride_dequeue` | 从斜堆移除，清除 `rq` 指针 |
+| `stride_pick_next` | 返回堆顶进程，并把它的 stride 加上步长 |
+| `stride_proc_tick` | 与 RR 相同：消耗时间片，耗尽时置 `need_resched` |
+
+`pick_next` 不把进程移出斜堆。`schedule()` 在选中之后调用 `dequeue`；进程时间片用完再次入队时，斜堆按更新后的 stride 重新排序。
+
+#### 4.5.3 与框架的衔接
+
+`sched_init` 的默认调度类改为 `stride_sched_class`。为方便对比测试，仍可用编译宏切换：
+
+```text
+默认（无宏）     stride_sched_class
+DEFS+=-DSCHED_RR    default_sched_class
+DEFS+=-DSCHED_FIFO   fifo_sched_class
+DEFS+=-DSCHED_SJF    sjf_sched_class
+```
+
+切换算法后需要 `make clean` 再编译。公共 `schedule()` 只调用五个调度类接口，不包含 Stride 的斜堆细节。
+
+#### 4.5.4 时间片与优先级成正比
+
+设进程 i 的优先级为 p_i，每次被选中后 stride 增加 S/p_i，其中 S = `BIG_STRIDE`。经过足够多的调度轮次后，各进程的 stride 大致并排前进，否则 stride 更小的进程会被马上再次选中。因此对任意两个进程 i、j，有
+
+```text
+(选中次数_i) * (S / p_i)  ≈  (选中次数_j) * (S / p_j)
+```
+
+即选中次数之比约等于 p_i : p_j。每次选中占用一个时间片，所以长时间后 CPU 时间片数目与优先级成正比。这只在进程都可运行、且比较使用带符号差处理溢出时成立。
+
+`user/priority.c` 创建 5 个子进程，优先级分别为 1 到 5，各自空转约 2000 ms 并统计循环次数 `acc`。Stride 生效时，`acc` 应随优先级单调增大。一次 QEMU 实测（pid 3–7 对应优先级 1–5）：
+
+| pid | 优先级 | acc | 相对 pid 3 |
+|---|---|---|---|
+| 3 | 1 | 488000 | 1.00 |
+| 4 | 2 | 720000 | 1.48 |
+| 5 | 3 | 992000 | 2.03 |
+| 6 | 4 | 1232000 | 2.52 |
+| 7 | 5 | 1432000 | 2.93 |
+
+比例没有精确等于 1:2:3:4:5。原因包括：时间片为 5 个节拍、时钟粒度、五个进程几乎同时就绪时的斜堆比较次序，以及 `priority.c` 用整数公式 `(acc_i * 2 / acc_0 + 1) / 2` 打印 `sched result`（本次为 `1 1 2 3 3`，会进一步抹平差异）。定性结论仍然成立：优先级越高，相同时间内得到的 CPU 越多。
+
+#### 4.5.5 提示词是否覆盖指导书要求
+
+完整 prompt 见 `report/prompt.md` 任务 3。它对调度规则（选 stride 最小、再加 `BIG_STRIDE/priority`）、数据结构（斜堆 `lab6_run_pool`）、溢出（带符号差值）和框架接口（五个函数指针、`pick_next` 不出队）都做了约束。当前实现与这些约束一致：`test_lab6_stride_scheduler` 要求名字为 `stride_scheduler`、选中 stride 为 0 的进程并使其 stride 增大。主机测试、QEMU `priority` 与 `make grade`（60/60）均已通过，截图见第五章。
+
+### 4.6 扩展练习 Challenge 1：调度算法对比与集成
+
+**负责人：2410935 胡家华（对比与集成）；FIFO 实现见 4.3，SJF 实现见 4.4**
+
+**题目：**在 ucore 上实现尽可能多的基本调度算法（FIFO、SJF 等），并设计测试用例，定量比较不同指标，说明各算法的适用范围。
+
+四种算法都实现为独立的 `struct sched_class`，由 `sched_init` 的编译宏选择，互不覆盖对方源文件。主机测试 `tools/test_sched.sh` 直接链接这些调度类，在同一组到达时间和 CPU 突发上比较平均等待、周转、响应时间和调度次数。
+
+同到达、突发长度为 8、4、1，时间片为 5 时的一次仿真结果（表中平均值为三项之和再除以 3）：
+
+| 算法 | 平均等待 | 平均周转 | 平均响应 | 调度次数 |
+|---|---|---|---|---|
+| FIFO | 6.67 | 11.00 | 6.67 | 3 |
+| RR | 6.33 | 10.67 | 4.67 | 4 |
+| SJF | 2.00 | 6.33 | 2.00 | 3 |
+| Stride（优先级相同） | 2.00 | 6.33 | 2.00 | 4 |
+
+短作业后到（到达 0、1、2，突发仍为 8、4、1）：
+
+| 算法 | 平均等待 | 平均周转 | 平均响应 | 调度次数 |
+|---|---|---|---|---|
+| FIFO | 5.67 | 10.00 | 5.67 | 3 |
+| RR | 5.33 | 9.67 | 3.67 | 4 |
+| SJF | 4.67 | 9.00 | 4.67 | 3 |
+| Stride | 4.33 | 8.67 | 2.67 | 4 |
+
+作业长度全为 4（`equal-bursts`）时，四种算法的平均等待、周转、响应均为 3.00、6.00、3.00；FIFO/SJF 调度 3 次，RR/Stride 调度 3 次。长度相同时选择规则不再拉开差距。
+
+适用范围：
+
+- **FIFO**：实现简单，适合批处理；长作业在前会挡住短作业，不利于 I/O 繁忙型进程。
+- **SJF**：平均等待最短，适合运行时间可估计的批处理；长作业可能饥饿。
+- **RR**：响应时间较好，适合分时和交互；时间片过大时接近 FIFO。
+- **Stride**：按优先级分配 CPU，相同优先级时接近公平轮转；适合需要比例共享的场景，实现比 RR 复杂，依赖斜堆和溢出处理。
+
+Challenge 2（Linux CFS）指导书写明不计入成绩，本组未实现。
+
 ## 五、测试与验证
 
 ### 5.1 功能模块一编译与时钟接口检查
@@ -519,7 +696,65 @@ riscv64-unknown-elf-nm -g obj/kern/schedule/fifo_sched.o
 
 **结果分析：**截图显示 `fifo_sched.c` 编译成功，`D fifo_sched_class` 表明调度类变量已定义并导出；`U __panic` 是断言使用的外部函数引用。
 
-### 5.5 测试结果汇总
+### 5.5 Stride 编译、主机对比与 priority 运行
+
+**测试目的：**检查 Stride 模块能否编译并导出调度类；用主机仿真比较四种算法；在内核中用 `priority` 观察优先级比例。
+
+**测试方法：**见本节命令。主机对比不依赖 QEMU。`make grade` 会在 `sched_init` 末尾注入 `[Test RR Scheduler] PASS` 与 `[Test Stride Scheduler] PASS`，并运行 `priority`。
+
+**Stride 编译：**
+
+```bash
+make -B obj/kern/schedule/default_sched_stride.o
+riscv64-unknown-elf-nm -g obj/kern/schedule/default_sched_stride.o
+```
+
+应看到 `D stride_sched_class`。实测截图：
+
+![Stride 模块编译与调度类符号检查](image/06_stride_compile_symbols.png)
+
+**结果分析：**`+ cc kern/schedule/default_sched_stride.c` 表示源文件编译成功；`D stride_sched_class` 表示调度类已导出，可被 `sched_init` 引用。`U __panic` 来自断言。
+
+**主机对比：**
+
+```bash
+cd code
+sh tools/test_sched.sh
+sh tools/test_sched.sh --stride
+```
+
+应出现 `[Test Stride Scheduler] PASS` 和 `[Test Scheduler Comparison] PASS`。完整对比输出如下。
+
+![FIFO/RR/SJF/Stride 主机对比测试](image/05_sched_comparison.png)
+
+**结果分析：**`same-arrival` 下 SJF 与同优先级 Stride 的平均等待最低（2.00）；RR 的平均响应好于 FIFO（4.67 对 6.67）；`late-short` 时短作业后到，SJF/Stride 仍优于 FIFO。`equal-bursts` 时四种算法指标相同，说明在作业长度一致时策略差异消失。`Dispatches` 列中 RR/Stride 多为 4，对应时间片用尽后的额外切换。
+
+**内核 `priority`（默认调度类为 Stride）：**评分与默认内核均执行 `KERNEL_EXECVE(priority)`。QEMU 启动方式：
+
+```bash
+cd code
+export PATH=/home/hujiahua/toolchains/riscv-elf-toolchains/bin:$PATH
+make
+qemu-system-riscv64 -machine virt -nographic -bios default -kernel bin/ucore.img
+```
+
+本机 OpenSBI 0.9 需使用 `-kernel`，不能只用 `-device loader`。串口关键输出：
+
+![QEMU 运行 priority（Stride）](image/07_qemu_priority_stride.png)
+
+**结果分析：**`sched class: stride_scheduler` 表明默认调度类已切换。父进程将自身优先级设为 6 后 `fork` 五个子进程，子进程优先级依次为 5 到 1。约 2010 ms 后 `acc` 随优先级上升（488000 → 1432000），与 4.5.4 的比例表一致。随后打印 `all user-mode processes have quit.` 与 `init check memory pass.`，说明用户进程退出后空闲页与 `kmalloc` 用量回到 `init_main` 记录的初值。
+
+**`make grade`：**在 `code/` 下执行。脚本注入 RR/Stride 单元测试，并带 `-DTEST=priority` 构建内核后跑 QEMU。
+
+```bash
+make grade
+```
+
+![make grade 总分 60/60](image/08_make_grade.png)
+
+**结果分析：**`lab6 injection complete` 后 `priority` 用时约 28 s。`check result` 中 RR、Stride 注入测试为 OK；`check output` 核对 `kernel_execve`、`fork ok`、`set priority to 5`–`1`、进程退出与内存检查，以及物理内存自检字符串，全部 OK。总分 **60/60**。
+
+### 5.6 测试结果汇总
 
 | 测试项目 | 记录结果 | 结论范围 |
 |---|---|---|
@@ -527,13 +762,21 @@ riscv64-unknown-elf-nm -g obj/kern/schedule/fifo_sched.o
 | RR 编译与符号检查 | 编译成功，导出 `default_sched_class` | RR 目标文件生成及调度类导出正常 |
 | SJF 编译与符号检查 | 编译成功，导出 `sjf_sched_class` | SJF 目标文件生成及调度类导出正常 |
 | FIFO 编译与符号检查 | 编译成功，导出 `fifo_sched_class` | FIFO 目标文件生成及调度类导出正常 |
+| Stride 编译与符号检查 | 编译成功，导出 `stride_sched_class` | Stride 目标文件生成及调度类导出正常 |
+| 主机调度对比 | `tools/test_sched.sh` 输出 `[Test Stride Scheduler] PASS` 与 `[Test Scheduler Comparison] PASS` | FIFO/RR/SJF/Stride 接口与对比仿真正常 |
+| QEMU `priority` | `acc` 随优先级 1–5 单调增大；退出后内存检查通过 | Stride 在内核中按优先级分配 CPU |
+| `make grade` | Total Score: 60/60 | 注入测试、`priority` 输出与内存自检均通过 |
 
 ## 六、实验总结与收获
 
 ### 6.1 对操作系统的理解
 
-进程调度由 PCB、运行队列、时钟中断和上下文切换共同完成。模块一准备调度字段并传递节拍，RR 负责队列顺序和时间片管理，公共框架负责切换执行对象。RR 通过有限时间片改善响应与公平性；SJF 根据预计运行时间优先执行短作业，降低平均等待时间。非抢占策略与时间片轮转分别适用于不同的任务场景。
+进程调度由 PCB、运行队列、时钟中断和上下文切换共同完成。模块一准备调度字段并传递节拍，RR 负责队列顺序和时间片管理，公共框架负责切换执行对象。RR 通过有限时间片改善响应与公平性；SJF 根据预计运行时间优先执行短作业，降低平均等待时间；Stride 让累计步长较小的进程先运行，使 CPU 时间与优先级成正比。非抢占策略与时间片轮转分别适用于不同的任务场景。
 
 ### 6.2 AI 协作开发的经验
 
-本次使用 Codex 阅读调度框架并实现 RR、SJF，通过编译和符号检查确认调度类能够生成目标文件并向框架导出。代码阅读与实现过程加深了对队列组织、时间片和预计运行时间的理解。
+本次使用 Codex 阅读调度框架并实现 RR、SJF 与 Stride。Stride 使用斜堆和带符号 stride 差值处理溢出；Challenge 1 用同一组到达时间和突发长度比较 FIFO、RR、SJF、Stride。代码阅读与实现过程加深了对队列组织、时间片、优先级步长和预计运行时间的理解。
+
+### 6.3 Stride 实现中的注意点
+
+斜堆的比较结果 `-1` 表示第一个参数更小，应成为堆顶。`pick_next` 更新 stride 后并不立即调整堆，因为随后的 `dequeue`/`enqueue` 会按新值重新插入。比较时必须用带符号差值，直接用无符号 `<` 会在溢出后把顺序弄反。
